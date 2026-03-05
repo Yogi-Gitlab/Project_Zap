@@ -1,15 +1,17 @@
 import importlib.util
 import os
+import re
 import sys
 from pathlib import Path
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, messagebox
 from core.tts.manager import TTSManager
 from core.tts.settings_window import SettingsWindowContent
 
 root = tk.Tk()
 root.title("Python GUI Application")
-root.geometry("900x600")
+root.geometry("1280x720")
 
 def _unique_paths(paths):
     seen = set()
@@ -121,6 +123,11 @@ module_load_errors = {}
 # ---------------- STATE ----------------
 current_font_size = 14
 current_font_family = "Arial"
+current_font_weight = "normal"
+current_font_slant = "roman"
+current_font_choice = "Arial"
+_font_size_offsets = {}
+_canvas_text_size_offsets = {}
 tts_is_playing = False
 tts_is_paused = False
 current_tts_text = ""
@@ -413,29 +420,165 @@ def update_mute_button_state():
             pass
 
 # ---------------- FONT CONTROL ----------------
+def _parse_font_choice(choice):
+    text = str(choice or "").strip()
+    if not text:
+        return "Arial", "normal", "roman", "Arial"
+
+    tokens = [t for t in re.split(r"[\s_-]+", text) if t]
+    family_parts = []
+    weight = "normal"
+    slant = "roman"
+
+    def apply_style_token(token_value):
+        nonlocal weight, slant
+        token = token_value.casefold()
+        if token in {"italic", "oblique"}:
+            slant = "italic"
+            return True
+        if token in {"bold", "semibold", "demibold", "extrabold", "black", "heavy", "ultrabold"}:
+            weight = "bold"
+            return True
+        if token in {"bolditalic", "italicbold"}:
+            weight = "bold"
+            slant = "italic"
+            return True
+        if token in {"regular", "normal", "medium", "book", "light", "thin", "extralight", "ultralight"}:
+            return True
+        return False
+
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        low = t.casefold()
+        if low == "extra" and i + 1 < len(tokens) and tokens[i + 1].casefold() == "bold":
+            weight = "bold"
+            i += 2
+            continue
+        if low == "semi" and i + 1 < len(tokens) and tokens[i + 1].casefold() == "bold":
+            weight = "bold"
+            i += 2
+            continue
+        if apply_style_token(t):
+            i += 1
+            continue
+        family_parts.append(t)
+        i += 1
+
+    family = " ".join(family_parts).strip() or text
+    if family.casefold() == "open dyslexic":
+        family = "OpenDyslexic"
+    return family, weight, slant, text
+
+
+def _font_tuple(size):
+    size = max(6, int(size))
+    style = []
+    if current_font_weight == "bold":
+        style.append("bold")
+    if current_font_slant == "italic":
+        style.append("italic")
+    if style:
+        return (current_font_family, size, " ".join(style))
+    return (current_font_family, size)
+
+
+def _read_widget_size(widget):
+    try:
+        raw_font = widget.cget("font")
+        if raw_font:
+            actual_size = int(tkfont.Font(font=raw_font).cget("size"))
+            return abs(actual_size) if actual_size else current_font_size
+    except Exception:
+        pass
+    return current_font_size
+
+
+def _read_canvas_text_size(canvas, item_id):
+    try:
+        raw_font = canvas.itemcget(item_id, "font")
+        if raw_font:
+            actual_size = int(tkfont.Font(font=raw_font).cget("size"))
+            return abs(actual_size) if actual_size else current_font_size
+    except Exception:
+        pass
+    return current_font_size
+
+
+def _apply_ttk_font_theme():
+    try:
+        style = ttk.Style(root)
+        base = _font_tuple(current_font_size)
+        heading = _font_tuple(current_font_size + 1)
+        style.configure(".", font=base)
+        style.configure("TLabel", font=base)
+        style.configure("TButton", font=base)
+        style.configure("TCheckbutton", font=base)
+        style.configure("TRadiobutton", font=base)
+        style.configure("TEntry", font=base)
+        style.configure("TCombobox", font=base)
+        style.configure("TMenubutton", font=base)
+        style.configure("TLabelframe.Label", font=heading)
+        style.configure("Treeview", font=base, rowheight=max(20, current_font_size + 10))
+        style.configure("Treeview.Heading", font=heading)
+    except Exception:
+        pass
+
+
 def update_content_font():
-    if 'main_frame' in globals() and main_frame.winfo_exists():
-        def recurse(widget):
-            for w in widget.winfo_children():
-                try:
-                    if isinstance(w, tk.Label):
-                        w.config(font=(current_font_family, current_font_size))
-                except Exception:
-                    pass
-                try:
-                    if w.winfo_children():
-                        recurse(w)
-                except Exception:
-                    pass
-        recurse(main_frame)
+    _apply_ttk_font_theme()
+    try:
+        root.option_add("*Font", _font_tuple(current_font_size))
+    except Exception:
+        pass
+
+    if not root.winfo_exists():
+        return
+
+    def recurse(widget):
+        for w in widget.winfo_children():
+            try:
+                if "font" in w.keys():
+                    widget_key = str(w)
+                    if widget_key not in _font_size_offsets:
+                        _font_size_offsets[widget_key] = _read_widget_size(w) - current_font_size
+                    target_size = current_font_size + _font_size_offsets[widget_key]
+                    w.config(font=_font_tuple(target_size))
+            except Exception:
+                pass
+            try:
+                if isinstance(w, tk.Canvas):
+                    for item_id in w.find_all():
+                        if w.type(item_id) != "text":
+                            continue
+                        item_key = (str(w), int(item_id))
+                        if item_key not in _canvas_text_size_offsets:
+                            _canvas_text_size_offsets[item_key] = (
+                                _read_canvas_text_size(w, item_id) - current_font_size
+                            )
+                        target_size = current_font_size + _canvas_text_size_offsets[item_key]
+                        w.itemconfigure(item_id, font=_font_tuple(target_size))
+            except Exception:
+                pass
+            try:
+                if w.winfo_children():
+                    recurse(w)
+            except Exception:
+                pass
+
+    recurse(root)
 
 def set_font_family(new_family):
-    global current_font_family
-    current_font_family = new_family
+    global current_font_family, current_font_weight, current_font_slant, current_font_choice
+    family, weight, slant, choice = _parse_font_choice(new_family)
+    current_font_family = family
+    current_font_weight = weight
+    current_font_slant = slant
+    current_font_choice = choice
     update_content_font()
 
 def get_font_family():
-    return current_font_family
+    return current_font_choice
 
 def change_font_size(delta):
     global current_font_size
@@ -510,8 +653,30 @@ def build_main_ui():
     main_frame.rowconfigure(0, weight=1)
 
     def clear_center_panel():
+        stale_widget_ids = set()
+        stale_canvas_keys = set()
+
+        def collect_widget_ids(widget):
+            widget_id = str(widget)
+            if widget_id in stale_widget_ids:
+                return
+            stale_widget_ids.add(widget_id)
+            try:
+                for nested in widget.winfo_children():
+                    collect_widget_ids(nested)
+            except Exception:
+                pass
+
         for child in main_frame.winfo_children():
+            collect_widget_ids(child)
             child.destroy()
+        for widget_id in stale_widget_ids:
+            _font_size_offsets.pop(widget_id, None)
+        for key in list(_canvas_text_size_offsets.keys()):
+            if key[0] in stale_widget_ids:
+                stale_canvas_keys.add(key)
+        for key in stale_canvas_keys:
+            _canvas_text_size_offsets.pop(key, None)
 
     def render_home_panel():
         clear_center_panel()
@@ -667,7 +832,9 @@ def build_main_ui():
             except Exception as exc:
                 messagebox.showerror("Launch Failed", f"Could not open Arduino Data UI:\n{exc}")
                 render_home_panel()
-
+                return
+            update_content_font()
+            
         def show_resonance_panel():
             clear_center_panel()
 
@@ -717,6 +884,8 @@ def build_main_ui():
             except Exception as exc:
                 messagebox.showerror("Launch Failed", f"Could not open Resonance UI:\n{exc}")
                 render_home_panel()
+                return
+            update_content_font()
 
         def show_newton_panel():
             clear_center_panel()
@@ -766,6 +935,8 @@ def build_main_ui():
             except Exception as exc:
                 messagebox.showerror("Launch Failed", f"Could not open Newton's Ring UI:\n{exc}")
                 render_home_panel()
+                return
+            update_content_font()
 
         def start_experiment():
             if arduino_var.get():
@@ -796,6 +967,7 @@ def build_main_ui():
             command=start_experiment,
             font=(current_font_family, current_font_size)
         ).pack(pady=20)
+        update_content_font()
 
     render_home_panel()
 
@@ -847,6 +1019,7 @@ def build_main_ui():
     
     # Bind spacebar for play/pause
     root.bind("<space>", lambda e: toggle_play_pause())
+    update_content_font()
 
 # ---------------- CLEAN EXIT ----------------
 def on_closing():

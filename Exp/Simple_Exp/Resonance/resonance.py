@@ -53,6 +53,7 @@ class ResonanceApp:
         self.fft_last = None
         self.peaks = None
         self.fundamental_freq = None
+        self.run_id = None
 
     def handle_close(self):
         if callable(self.on_back):
@@ -110,6 +111,7 @@ class ResonanceApp:
         except Exception as e:
             messagebox.showerror("Error", f"Failed to write output files:\n{e}")
             return
+        self.run_id = run_id
 
         if self.fundamental_freq is None:
             self.status.config(
@@ -190,6 +192,7 @@ class ResonanceApp:
             messagebox.showinfo("No Data", "Load a CSV file first")
             return
 
+        self.ensure_storage_dirs()
         fig, ax = plt.subplots(figsize=(10,6))
         ax.plot(self.freqs, self.fft_avg, label="FFT(average)", color="blue")
         ax.plot(self.freqs, self.fft_last, label="FFT(last run)", color="orange", alpha=0.6)
@@ -207,6 +210,11 @@ class ResonanceApp:
         ax.set_title("Resonance Detection (Fundamental + Harmonics Only)")
         ax.legend()
         ax.grid(True)
+
+        plot_run_id = self.run_id or datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        output_plot = OUTPUT_DIR / f"{plot_run_id}_resonance_spectrum.png"
+        fig.savefig(output_plot, dpi=150, bbox_inches="tight")
+        self.status.config(text=f"Spectrum plot saved to {output_plot.name}")
 
         plt.show()
 
