@@ -1,1 +1,7 @@
 pyttsx3
+numpy
+scipy
+matplotlib
+pandas
+pyserial
+Pillow
